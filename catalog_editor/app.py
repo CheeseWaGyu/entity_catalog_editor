@@ -206,81 +206,85 @@ async def fetch_names():
     }
 
 
-def org_template(entity_ids):
-    """area / floor / labels を HA の template API で一括取得するテンプレート。
+# 所属情報は area / label の側から一括で引く（v0.3.2、MCP 側 v0.7.3 と同一方式）。
+# 旧方式（entity ごとに area_id(e) / labels(e)）は実機で全件 null になったため廃止。
+# area_entities は直接割り当て＋device 経由の継承の両方を含む（HA 公式）。
+AREAS_TEMPLATE = (
+    "{% set ns = namespace(m={}) %}"
+    "{% for aid in areas() %}"
+    "{% set an = area_name(aid) %}"
+    "{% set fid = floor_id(aid) %}"
+    "{% set fn = floor_name(aid) %}"
+    "{% for e in area_entities(aid) %}"
+    "{% set _ = ns.m.update({e: [aid, an, fid, fn]}) %}"
+    "{% endfor %}"
+    "{% endfor %}"
+    "{{ ns.m | tojson }}"
+)
+LABELS_TEMPLATE = (
+    "{% set ns = namespace(m={}) %}"
+    "{% for lid in labels() %}"
+    "{% set ln = label_name(lid) %}"
+    "{% for e in label_entities(lid) %}"
+    "{% set _ = ns.m.update({e: ns.m.get(e, []) + [[lid, ln]]}) %}"
+    "{% endfor %}"
+    "{% endfor %}"
+    "{{ ns.m | tojson }}"
+)
 
-    正本は HA 本体の Area / Label Registry で、このエディタは読むだけ
-    （カタログへの上書き保存はしない）。ha-muse-automation-mcp 側と同一形式。
-    """
-    ids_literal = ",".join(f'"{e}"' for e in entity_ids)
-    per_entity = (
-        '"{{ e }}": {'
-        '"area_id": {{ area_id(e) | tojson }}, '
-        '"area_name": {{ area_name(e) | tojson }}, '
-        '"floor_id": {{ floor_id(e) | tojson }}, '
-        '"floor_name": {{ floor_name(e) | tojson }}, '
-        '"label_ids": {{ labels(e) | tojson }}, '
-        '"label_names": {{ labels(e) | map(\'label_name\') | list | tojson }}'
-        '}'
-    )
-    return (
-        "{" + "{% for e in [" + ids_literal + "] %}"
-        + per_entity +
-        "{% if not loop.last %},{% endif %}"
-        "{% endfor %}" + "}"
-    )
-
-
-# 所属情報は滅多に変わらないため 60 秒キャッシュし、Template API への要求は
-# 100 件ずつに分割する（大規模カタログでの HA 負荷対策、外部監査 2026-12-03 対応）
+# 所属情報は滅多に変わらないため、area 側・label 側を独立に 60 秒キャッシュする
 ORG_CACHE_TTL_SECONDS = 60.0
-ORG_CHUNK_SIZE = 100
-_ORG_CACHE = {"ts": 0.0, "ids": None, "data": {}}
+_AREA_MAP_CACHE = {"ts": 0.0, "data": None}
+_LABEL_MAP_CACHE = {"ts": 0.0, "data": None}
+
+
+async def _fetch_map(template, kind, cache):
+    """集合側テンプレートを描画して dict で返す。失敗時は {}（キャッシュしない）。"""
+    if cache["data"] is not None and time.monotonic() - cache["ts"] < ORG_CACHE_TTL_SECONDS:
+        return cache["data"]
+    try:
+        async with ClientSession() as s:
+            async with s.post(HA + "/template", headers=HEADERS,
+                              json={"template": template}) as r:
+                r.raise_for_status()
+                raw = json.loads(await r.text())
+    except Exception as e:  # noqa: BLE001 - 所属情報は表示専用。失敗しても一覧は出す
+        log.warning("%s の取得に失敗（未所属として表示します）: %s", kind, e)
+        return {}
+    if not isinstance(raw, dict):
+        log.warning("%s の取得結果が dict ではありません: %r", kind, type(raw))
+        return {}
+    cache.update({"ts": time.monotonic(), "data": raw})
+    return raw
 
 
 async def fetch_org(entity_ids):
     """entity_id -> {area_id, area, floor_id, floor_name, labels:[{id, name}]}。
 
-    取得に失敗してもエディタ自体は使えるよう、空 dict を返す（全件未所属表示）。
+    area 側と label 側は独立に取得され、片方が失敗してももう片方は返る。
     """
     ids = [i for i in entity_ids if is_valid_entity_id(i)]
     if not ids:
         return {}
-    if _ORG_CACHE["ids"] == tuple(ids) and time.monotonic() - _ORG_CACHE["ts"] < ORG_CACHE_TTL_SECONDS:
-        return _ORG_CACHE["data"]
-    raw = {}
-    try:
-        async with ClientSession() as s:
-            for start in range(0, len(ids), ORG_CHUNK_SIZE):
-                chunk = ids[start:start + ORG_CHUNK_SIZE]
-                async with s.post(HA + "/template", headers=HEADERS,
-                                  json={"template": org_template(chunk)}) as r:
-                    r.raise_for_status()
-                    part = json.loads(await r.text())
-                if isinstance(part, dict):
-                    raw.update(part)
-    except Exception as e:  # noqa: BLE001 - 所属情報は表示専用。失敗しても一覧は出す
-        log.warning("area / label の取得に失敗（未所属として表示します）: %s", e)
-        return {}
+    area_map = await _fetch_map(AREAS_TEMPLATE, "area", _AREA_MAP_CACHE)
+    label_map = await _fetch_map(LABELS_TEMPLATE, "label", _LABEL_MAP_CACHE)
     out = {}
-    if not isinstance(raw, dict):
-        return {}
-    for eid, v in raw.items():
-        if not isinstance(v, dict):
-            continue
-        label_ids = v.get("label_ids") or []
-        label_names = v.get("label_names") or []
+    for eid in ids:
+        a = area_map.get(eid)
+        area_id = area_name = floor_id = floor_name = None
+        if isinstance(a, (list, tuple)) and len(a) >= 4:
+            area_id, area_name, floor_id, floor_name = a[0], a[1], a[2], a[3]
         out[eid] = {
-            "area_id": v.get("area_id"),
-            "area": v.get("area_name"),
-            "floor_id": v.get("floor_id"),
-            "floor_name": v.get("floor_name"),
+            "area_id": area_id,
+            "area": area_name,
+            "floor_id": floor_id,
+            "floor_name": floor_name,
             "labels": [
-                {"id": lid, "name": label_names[i] if i < len(label_names) else None}
-                for i, lid in enumerate(label_ids) if isinstance(lid, str)
+                {"id": pair[0], "name": pair[1] if len(pair) > 1 else None}
+                for pair in (label_map.get(eid) or [])
+                if isinstance(pair, (list, tuple)) and pair
             ],
         }
-    _ORG_CACHE.update({"ts": time.monotonic(), "ids": tuple(ids), "data": out})
     return out
 
 

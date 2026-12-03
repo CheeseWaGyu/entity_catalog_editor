@@ -160,10 +160,9 @@ def test_fetch_org_short_circuits_without_valid_ids():
     assert asyncio.run(app.fetch_org(["bad id", 123])) == {}
 
 
-def test_fetch_org_is_chunked_and_cached(monkeypatch):
-    """v0.3.1 の分割（100件ずつ）と 60 秒キャッシュを、偽セッションで確認する。"""
+def test_fetch_org_is_bulk_and_cached(monkeypatch):
+    """v0.3.2 の一括取得（area 側＋label 側の2回）と 60 秒キャッシュを確認する。"""
     import json as _json
-    import re as _re
 
     class _FakeResp:
         def __init__(self, text):
@@ -192,28 +191,35 @@ def test_fetch_org_is_chunked_and_cached(monkeypatch):
 
         def post(self, url, headers=None, json=None):
             type(self).calls += 1
-            ids = _re.findall(r'"([a-z0-9_]+\.[a-z0-9_]+)"', json["template"])
-            data = {i: {"area_id": "living", "area_name": "リビング",
-                        "floor_id": None, "floor_name": None,
-                        "label_ids": [], "label_names": []} for i in ids}
+            tpl = json["template"]
+            if "area_entities" in tpl:
+                data = {"sensor.living_temp": ["living", "リビング", "first", "1階"]}
+            elif "label_entities" in tpl:
+                data = {"sensor.living_temp": [["climate", "Climate"]]}
+            else:
+                data = {}
             return _FakeResp(_json.dumps(data))
 
-    app._ORG_CACHE.update({"ts": 0.0, "ids": None, "data": {}})
+    app._AREA_MAP_CACHE.update({"ts": 0.0, "data": None})
+    app._LABEL_MAP_CACHE.update({"ts": 0.0, "data": None})
     monkeypatch.setattr(app, "ClientSession", _FakeSession)
-    ids = [f"sensor.e{i}" for i in range(250)]
-    out = asyncio.run(app.fetch_org(ids))
-    assert _FakeSession.calls == 3  # 100 件ずつ 3 分割
-    assert len(out) == 250 and out["sensor.e0"]["area"] == "リビング"
-    out2 = asyncio.run(app.fetch_org(ids))
-    assert _FakeSession.calls == 3  # 2 回目はキャッシュ（通信しない）
-    assert out2 == out
+    out = asyncio.run(app.fetch_org(["sensor.living_temp", "sensor.other"]))
+    assert _FakeSession.calls == 2  # entity 数によらず area 側 + label 側の2回
+    assert out["sensor.living_temp"]["area"] == "リビング"
+    assert out["sensor.living_temp"]["area_id"] == "living"
+    assert out["sensor.living_temp"]["floor_name"] == "1階"
+    assert out["sensor.living_temp"]["labels"] == [{"id": "climate", "name": "Climate"}]
+    assert out["sensor.other"]["area"] is None and out["sensor.other"]["labels"] == []
+    out2 = asyncio.run(app.fetch_org(["sensor.living_temp"]))
+    assert _FakeSession.calls == 2  # 2 回目は両側ともキャッシュ（通信しない）
+    assert out2["sensor.living_temp"] == out["sensor.living_temp"]
 
 
-def test_org_template_covers_area_floor_labels():
-    tpl = app.org_template(["sensor.living_temp", "light.living_ceiling"])
-    for fn in ("area_id(", "area_name(", "floor_id(", "floor_name(", "labels(", "label_name"):
-        assert fn in tpl
-    assert '"sensor.living_temp"' in tpl and '"light.living_ceiling"' in tpl
+def test_org_templates_use_bulk_registry_functions():
+    for fn in ("areas()", "area_entities(", "area_name(", "floor_id(", "floor_name("):
+        assert fn in app.AREAS_TEMPLATE
+    for fn in ("labels()", "label_entities(", "label_name("):
+        assert fn in app.LABELS_TEMPLATE
 
 
 def test_render_history_level_override_and_off_omission():

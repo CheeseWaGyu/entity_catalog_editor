@@ -12,6 +12,13 @@ HA で Area 未設定の entity は「未割り当て」グループに分けて
 domain と label のチップが付きます。検索はエリア名・ラベル名でも引けます。
 カタログ YAML の旧 `area:` キーは廃止され、保存時に落とされます。
 
+v0.3.2: 所属情報の取得を、entity ごとの取得から `areas()` / `area_entities()` と
+`labels()` / `label_entities()` による集合側の一括取得（2リクエスト）に変更しました
+（旧方式は実機で全件 null になる問題があったため）。UI も軽量化しています:
+グループの行は開いたときに初めて構築し、検索は 250ms デバウンス + 対象の
+切り替え（既定は entity_id を含まない「エリア・ラベル・名前」）に対応しました。
+各行には Area チップ（階付き）も表示されます。
+
 ## なぜ `all_addon_configs:rw` が必要なのか
 
 編集対象の `entity_catalog.yaml` は、本アドオンではなく **Muse Automation MCP

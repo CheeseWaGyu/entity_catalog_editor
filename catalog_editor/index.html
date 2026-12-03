@@ -36,7 +36,14 @@ button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10
 </head>
 <body>
 <header>
-  <input type="search" id="q" placeholder="検索 (名前 / entity_id / 説明 / エリア / ラベル)">
+  <div style="display:flex;gap:8px">
+    <input type="search" id="q" placeholder="検索" style="flex:1">
+    <select id="scope" title="検索対象" style="padding:9px 6px;font-size:14px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)">
+      <option value="auto" selected>エリア・ラベル・名前</option>
+      <option value="id">entity_id</option>
+      <option value="all">すべて（ID含む）</option>
+    </select>
+  </div>
   <div class="opts"><label><input type="checkbox" id="onlySel"> 選択済みのみ</label><span id="path"></span></div>
 </header>
 <main id="list"></main>
@@ -56,14 +63,23 @@ async function init() {
   render();
 }
 
+function matches(e, q, scope) {
+  if (!q) return true;
+  const labText = (e.labels || []).map(l => (l.name || '') + ' ' + l.id).join(' ').toLowerCase();
+  if (scope === 'id') return e.id.toLowerCase().includes(q);
+  const base = e.name.toLowerCase().includes(q) || (DESC[e.id] || '').toLowerCase().includes(q)
+    || (e.area || '').toLowerCase().includes(q) || (e.floor_name || '').toLowerCase().includes(q)
+    || labText.includes(q);
+  return scope === 'all' ? (base || e.id.toLowerCase().includes(q)) : base;
+}
+
 function render() {
-  const q = $('#q').value.toLowerCase(), only = $('#onlySel').checked;
+  const q = $('#q').value.toLowerCase(), only = $('#onlySel').checked, scope = $('#scope').value;
   const open = new Set([...document.querySelectorAll('details[open]')].map(x => x.dataset.a));
   const groups = {};
   for (const e of ALL) {
     if (only && !SEL.has(e.id)) continue;
-    const labText = (e.labels || []).map(l => (l.name || '') + ' ' + l.id).join(' ').toLowerCase();
-    if (q && !(e.id.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (DESC[e.id] || '').toLowerCase().includes(q) || (e.area || '').toLowerCase().includes(q) || labText.includes(q))) continue;
+    if (!matches(e, q, scope)) continue;
     const key = e.area_id || '__none__';
     (groups[key] ||= []).push(e);
   }
@@ -79,7 +95,6 @@ function render() {
     const areaLabel = key === '__none__' ? '未割り当て（HAでArea未設定）'
       : (first.area || key) + (first.floor_name ? ' ・ ' + first.floor_name : '');
     const det = document.createElement('details'); det.dataset.a = key;
-    if (q || only || open.has(key)) det.open = true;
     const sum = document.createElement('summary');
     const t = document.createElement('span');
     t.textContent = areaLabel;
@@ -94,6 +109,17 @@ function render() {
       render();
     };
     det.append(tog);
+    // 行はグループを初めて開いたときにだけ構築する（初期表示と検索を軽くするため）
+    let built = false;
+    const build = () => { if (built) return; built = true; buildRows(det, items); };
+    det.addEventListener('toggle', () => { if (det.open) build(); });
+    if (q || only || open.has(key)) { det.open = true; build(); }
+    list.append(det);
+  }
+  count();
+}
+
+function buildRows(det, items) {
     for (const e of items) {
       const row = document.createElement('div'); row.className = 'row';
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.id = 'c_' + e.id;
@@ -111,6 +137,11 @@ function render() {
       const chips = document.createElement('div');
       const dc = document.createElement('span'); dc.className = 'chip'; dc.textContent = dom;
       chips.append(dc);
+      if (e.area) {
+        const ac = document.createElement('span'); ac.className = 'chip';
+        ac.textContent = '📍 ' + e.area + (e.floor_name ? ' ・ ' + e.floor_name : '');
+        chips.append(ac);
+      }
       for (const l of (e.labels || [])) {
         const lc = document.createElement('span'); lc.className = 'chip lab';
         lc.textContent = '🏷 ' + (l.name || l.id); chips.append(lc);
@@ -158,14 +189,13 @@ function render() {
       descbox.append(histbox);
       row.append(cb, lb, descbox); det.append(row);
     }
-    list.append(det);
-  }
-  count();
 }
 
 function count() { $('#msg').textContent = SEL.size + ' 件選択中'; }
 
-$('#q').oninput = render;
+let _deb = null;
+$('#q').oninput = () => { clearTimeout(_deb); _deb = setTimeout(render, 250); };
+$('#scope').onchange = render;
 $('#onlySel').onchange = render;
 $('#save').onclick = async () => {
   const b = $('#save'); b.disabled = true; $('#msg').textContent = '保存中…';
