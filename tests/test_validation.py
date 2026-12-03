@@ -147,10 +147,18 @@ def test_render_round_trip_preserves_history_attributes_and_unknown_keys():
                                  "attributes": ["unit_of_measurement"]}
     assert entry["custom_key"] == "keep-me"
     assert entry["description"] == "リビングの室温"
-    assert entry["area"] == "リビング"
+    # area は v0.3.0 で廃止: 正本は HA 本体のため、旧ファイルに残っていても保存時に落とす
+    assert "area" not in entry
     assert entry["tags"] == ["climate"]
     assert parsed["extra_top"] == {"nested": 1}
     assert out.startswith("# my header\n")
+
+
+def test_org_template_covers_area_floor_labels():
+    tpl = app.org_template(["sensor.living_temp", "light.living_ceiling"])
+    for fn in ("area_id(", "area_name(", "floor_id(", "floor_name(", "labels(", "label_name"):
+        assert fn in tpl
+    assert '"sensor.living_temp"' in tpl and '"light.living_ceiling"' in tpl
 
 
 def test_render_history_level_override_and_off_omission():

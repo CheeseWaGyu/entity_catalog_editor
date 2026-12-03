@@ -26,6 +26,9 @@ summary .n{font-weight:400;color:var(--mute);font-size:13px}
 .histbox{margin-top:6px;font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .histbox select{padding:5px 7px;font-size:14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
 .tog{padding:6px 12px;font-size:13px;color:var(--accent);cursor:pointer;border-top:1px solid var(--line)}
+.chip{display:inline-block;font-size:11px;color:var(--mute);border:1px solid var(--line);border-radius:999px;padding:1px 7px;margin:2px 4px 0 0}
+.chip.lab{color:var(--accent);border-color:var(--accent)}
+.subh{padding:6px 12px 0;font-size:12px;color:var(--mute);font-weight:600}
 footer{position:fixed;bottom:0;left:0;right:0;padding:10px 12px;background:var(--card);border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:10px}
 button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 20px;font-size:15px;font-weight:600}
 #msg{font-size:13px;color:var(--mute)}
@@ -33,7 +36,7 @@ button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10
 </head>
 <body>
 <header>
-  <input type="search" id="q" placeholder="検索 (名前 / entity_id / 説明)">
+  <input type="search" id="q" placeholder="検索 (名前 / entity_id / 説明 / エリア / ラベル)">
   <div class="opts"><label><input type="checkbox" id="onlySel"> 選択済みのみ</label><span id="path"></span></div>
 </header>
 <main id="list"></main>
@@ -55,21 +58,31 @@ async function init() {
 
 function render() {
   const q = $('#q').value.toLowerCase(), only = $('#onlySel').checked;
-  const open = new Set([...document.querySelectorAll('details[open]')].map(x => x.dataset.d));
+  const open = new Set([...document.querySelectorAll('details[open]')].map(x => x.dataset.a));
   const groups = {};
   for (const e of ALL) {
     if (only && !SEL.has(e.id)) continue;
-    if (q && !(e.id.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (DESC[e.id] || '').toLowerCase().includes(q))) continue;
-    (groups[domain(e.id)] ||= []).push(e);
+    const labText = (e.labels || []).map(l => (l.name || '') + ' ' + l.id).join(' ').toLowerCase();
+    if (q && !(e.id.toLowerCase().includes(q) || e.name.toLowerCase().includes(q) || (DESC[e.id] || '').toLowerCase().includes(q) || (e.area || '').toLowerCase().includes(q) || labText.includes(q))) continue;
+    const key = e.area_id || '__none__';
+    (groups[key] ||= []).push(e);
   }
   const list = $('#list'); list.textContent = '';
-  for (const dom of Object.keys(groups).sort()) {
-    const items = groups[dom];
-    const det = document.createElement('details'); det.dataset.d = dom;
-    if (q || only || open.has(dom)) det.open = true;
+  const keys = Object.keys(groups).sort((a, b) => {
+    if (a === '__none__') return 1; if (b === '__none__') return -1;
+    const na = (groups[a][0].area || a), nb = (groups[b][0].area || b);
+    return na.localeCompare(nb, 'ja');
+  });
+  for (const key of keys) {
+    const items = groups[key].slice().sort((x, y) => domain(x.id).localeCompare(domain(y.id)) || x.id.localeCompare(y.id));
+    const first = items[0];
+    const areaLabel = key === '__none__' ? '未割り当て（HAでArea未設定）'
+      : (first.area || key) + (first.floor_name ? ' ・ ' + first.floor_name : '');
+    const det = document.createElement('details'); det.dataset.a = key;
+    if (q || only || open.has(key)) det.open = true;
     const sum = document.createElement('summary');
     const t = document.createElement('span');
-    t.textContent = dom + (WARN.includes(dom) ? ' ⚠' : '');
+    t.textContent = areaLabel;
     const n = document.createElement('span'); n.className = 'n';
     n.textContent = items.filter(e => SEL.has(e.id)).length + ' / ' + items.length;
     sum.append(t, n); det.append(sum);
@@ -94,6 +107,15 @@ function render() {
       const nm = document.createElement('div'); nm.textContent = e.name || e.id;
       const id = document.createElement('div'); id.className = 'id'; id.textContent = e.id;
       lb.append(nm, id);
+      const dom = domain(e.id);
+      const chips = document.createElement('div');
+      const dc = document.createElement('span'); dc.className = 'chip'; dc.textContent = dom;
+      chips.append(dc);
+      for (const l of (e.labels || [])) {
+        const lc = document.createElement('span'); lc.className = 'chip lab';
+        lc.textContent = '🏷 ' + (l.name || l.id); chips.append(lc);
+      }
+      lb.append(chips);
       if (WARN.includes(dom)) {
         const w = document.createElement('div'); w.className = 'warn';
         w.textContent = '物理的な影響あり: AIに操作させてよいか確認'; lb.append(w);

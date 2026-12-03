@@ -5,6 +5,13 @@ Home Assistant のアドオンです。チェックリストで entity を選び
 更新します。各 entity には、エージェントにそのまま渡る `description`（説明文）と、
 履歴の閲覧レベル `history.level`（off / summary / full）を付けられます。
 
+一覧は **Area（部屋）別にグループ表示**されます（v0.3.0）。Area / Floor / Label は
+Home Assistant 本体の Registry から取得して表示するだけで、このエディタでは
+変更できません（正本は HA 本体。「設定 > エリア・ラベル・ゾーン」で設定してください）。
+HA で Area 未設定の entity は「未割り当て」グループに分けて表示され、各 entity には
+domain と label のチップが付きます。検索はエリア名・ラベル名でも引けます。
+カタログ YAML の旧 `area:` キーは廃止され、保存時に落とされます。
+
 ## なぜ `all_addon_configs:rw` が必要なのか
 
 編集対象の `entity_catalog.yaml` は、本アドオンではなく **Muse Automation MCP

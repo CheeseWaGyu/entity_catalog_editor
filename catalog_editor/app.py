@@ -205,6 +205,69 @@ async def fetch_names():
     }
 
 
+def org_template(entity_ids):
+    """area / floor / labels を HA の template API で一括取得するテンプレート。
+
+    正本は HA 本体の Area / Label Registry で、このエディタは読むだけ
+    （カタログへの上書き保存はしない）。ha-muse-automation-mcp 側と同一形式。
+    """
+    ids_literal = ",".join(f'"{e}"' for e in entity_ids)
+    per_entity = (
+        '"{{ e }}": {'
+        '"area_id": {{ area_id(e) | tojson }}, '
+        '"area_name": {{ area_name(e) | tojson }}, '
+        '"floor_id": {{ floor_id(e) | tojson }}, '
+        '"floor_name": {{ floor_name(e) | tojson }}, '
+        '"label_ids": {{ labels(e) | tojson }}, '
+        '"label_names": {{ labels(e) | map(\'label_name\') | list | tojson }}'
+        '}'
+    )
+    return (
+        "{" + "{% for e in [" + ids_literal + "] %}"
+        + per_entity +
+        "{% if not loop.last %},{% endif %}"
+        "{% endfor %}" + "}"
+    )
+
+
+async def fetch_org(entity_ids):
+    """entity_id -> {area_id, area, floor_id, floor_name, labels:[{id, name}]}。
+
+    取得に失敗してもエディタ自体は使えるよう、空 dict を返す（全件未所属表示）。
+    """
+    ids = [i for i in entity_ids if is_valid_entity_id(i)]
+    if not ids:
+        return {}
+    try:
+        async with ClientSession() as s:
+            async with s.post(HA + "/template", headers=HEADERS,
+                              json={"template": org_template(ids)}) as r:
+                r.raise_for_status()
+                raw = json.loads(await r.text())
+    except Exception as e:  # noqa: BLE001 - 所属情報は表示専用。失敗しても一覧は出す
+        log.warning("area / label の取得に失敗（未所属として表示します）: %s", e)
+        return {}
+    out = {}
+    if not isinstance(raw, dict):
+        return {}
+    for eid, v in raw.items():
+        if not isinstance(v, dict):
+            continue
+        label_ids = v.get("label_ids") or []
+        label_names = v.get("label_names") or []
+        out[eid] = {
+            "area_id": v.get("area_id"),
+            "area": v.get("area_name"),
+            "floor_id": v.get("floor_id"),
+            "floor_name": v.get("floor_name"),
+            "labels": [
+                {"id": lid, "name": label_names[i] if i < len(label_names) else None}
+                for i, lid in enumerate(label_ids) if isinstance(lid, str)
+            ],
+        }
+    return out
+
+
 def one_line(value):
     return yaml.safe_dump(value, default_flow_style=True, width=10**6).split("\n")[0]
 
@@ -237,8 +300,8 @@ def render(selected, old, names, text, data, descriptions=None, history_levels=N
             ).rstrip()
             for ln in dumped.splitlines():
                 out.append("    " + ln)
-        area = e.get("area")
-        out.append("    area: " + (one_line(area) if area else ""))
+        # area は書かない（v0.3.0 で廃止）: 正本は HA 本体の Area 設定で、
+        # カタログに残っている旧 area: は保存時に落とす。
         tags = e.get("tags") or []
         out.append("    tags: " + yaml.safe_dump(tags, default_flow_style=True, width=10**6).strip())
         # 履歴（証拠レイヤー）: level が off 以外のときだけ history: を値として書く。
@@ -273,6 +336,7 @@ async def entities(request):
     _, data = load_raw()
     old = old_entities(data)
     ids = sorted(set(names) | set(old))
+    org = await fetch_org(ids)
     return web.json_response(
         {
             "path": PATH,
@@ -287,6 +351,12 @@ async def entities(request):
                     "missing": i not in names,
                     "description": clean_description(old.get(i, {}).get("description")),
                     "history": entity_history_level(old.get(i, {})),
+                    # HA 本体由来の所属情報（読み取り専用。このエディタでは変更できない）
+                    "area": org.get(i, {}).get("area"),
+                    "area_id": org.get(i, {}).get("area_id"),
+                    "floor_id": org.get(i, {}).get("floor_id"),
+                    "floor_name": org.get(i, {}).get("floor_name"),
+                    "labels": org.get(i, {}).get("labels", []),
                 }
                 for i in ids
             ],
