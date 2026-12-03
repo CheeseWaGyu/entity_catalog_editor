@@ -160,6 +160,55 @@ def test_fetch_org_short_circuits_without_valid_ids():
     assert asyncio.run(app.fetch_org(["bad id", 123])) == {}
 
 
+def test_fetch_org_is_chunked_and_cached(monkeypatch):
+    """v0.3.1 の分割（100件ずつ）と 60 秒キャッシュを、偽セッションで確認する。"""
+    import json as _json
+    import re as _re
+
+    class _FakeResp:
+        def __init__(self, text):
+            self._text = text
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        async def text(self):
+            return self._text
+
+    class _FakeSession:
+        calls = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            type(self).calls += 1
+            ids = _re.findall(r'"([a-z0-9_]+\.[a-z0-9_]+)"', json["template"])
+            data = {i: {"area_id": "living", "area_name": "リビング",
+                        "floor_id": None, "floor_name": None,
+                        "label_ids": [], "label_names": []} for i in ids}
+            return _FakeResp(_json.dumps(data))
+
+    app._ORG_CACHE.update({"ts": 0.0, "ids": None, "data": {}})
+    monkeypatch.setattr(app, "ClientSession", _FakeSession)
+    ids = [f"sensor.e{i}" for i in range(250)]
+    out = asyncio.run(app.fetch_org(ids))
+    assert _FakeSession.calls == 3  # 100 件ずつ 3 分割
+    assert len(out) == 250 and out["sensor.e0"]["area"] == "リビング"
+    out2 = asyncio.run(app.fetch_org(ids))
+    assert _FakeSession.calls == 3  # 2 回目はキャッシュ（通信しない）
+    assert out2 == out
+
+
 def test_org_template_covers_area_floor_labels():
     tpl = app.org_template(["sensor.living_temp", "light.living_ceiling"])
     for fn in ("area_id(", "area_name(", "floor_id(", "floor_name(", "labels(", "label_name"):
