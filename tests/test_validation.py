@@ -154,6 +154,12 @@ def test_render_round_trip_preserves_history_attributes_and_unknown_keys():
     assert out.startswith("# my header\n")
 
 
+def test_fetch_org_short_circuits_without_valid_ids():
+    # 有効な ID が無ければネットワークに出ず空を返す（キャッシュ／分割の前提）
+    assert asyncio.run(app.fetch_org([])) == {}
+    assert asyncio.run(app.fetch_org(["bad id", 123])) == {}
+
+
 def test_org_template_covers_area_floor_labels():
     tpl = app.org_template(["sensor.living_temp", "light.living_ceiling"])
     for fn in ("area_id(", "area_name(", "floor_id(", "floor_name(", "labels(", "label_name"):

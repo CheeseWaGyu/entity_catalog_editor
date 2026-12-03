@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 
 import yaml
@@ -230,6 +231,13 @@ def org_template(entity_ids):
     )
 
 
+# 所属情報は滅多に変わらないため 60 秒キャッシュし、Template API への要求は
+# 100 件ずつに分割する（大規模カタログでの HA 負荷対策、外部監査 2026-12-03 対応）
+ORG_CACHE_TTL_SECONDS = 60.0
+ORG_CHUNK_SIZE = 100
+_ORG_CACHE = {"ts": 0.0, "ids": None, "data": {}}
+
+
 async def fetch_org(entity_ids):
     """entity_id -> {area_id, area, floor_id, floor_name, labels:[{id, name}]}。
 
@@ -238,12 +246,19 @@ async def fetch_org(entity_ids):
     ids = [i for i in entity_ids if is_valid_entity_id(i)]
     if not ids:
         return {}
+    if _ORG_CACHE["ids"] == tuple(ids) and time.monotonic() - _ORG_CACHE["ts"] < ORG_CACHE_TTL_SECONDS:
+        return _ORG_CACHE["data"]
+    raw = {}
     try:
         async with ClientSession() as s:
-            async with s.post(HA + "/template", headers=HEADERS,
-                              json={"template": org_template(ids)}) as r:
-                r.raise_for_status()
-                raw = json.loads(await r.text())
+            for start in range(0, len(ids), ORG_CHUNK_SIZE):
+                chunk = ids[start:start + ORG_CHUNK_SIZE]
+                async with s.post(HA + "/template", headers=HEADERS,
+                                  json={"template": org_template(chunk)}) as r:
+                    r.raise_for_status()
+                    part = json.loads(await r.text())
+                if isinstance(part, dict):
+                    raw.update(part)
     except Exception as e:  # noqa: BLE001 - 所属情報は表示専用。失敗しても一覧は出す
         log.warning("area / label の取得に失敗（未所属として表示します）: %s", e)
         return {}
@@ -265,6 +280,7 @@ async def fetch_org(entity_ids):
                 for i, lid in enumerate(label_ids) if isinstance(lid, str)
             ],
         }
+    _ORG_CACHE.update({"ts": time.monotonic(), "ids": tuple(ids), "data": out})
     return out
 
 
