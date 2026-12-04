@@ -193,11 +193,11 @@ def test_fetch_org_is_bulk_and_cached(monkeypatch):
             type(self).calls += 1
             tpl = json["template"]
             if "area_entities" in tpl:
-                data = {"sensor.living_temp": ["living", "リビング", "first", "1階"]}
+                data = [["sensor.living_temp", "living", "リビング", "first", "1階"]]
             elif "label_entities" in tpl:
-                data = {"sensor.living_temp": [["climate", "Climate"]]}
+                data = [["sensor.living_temp", "climate", "Climate"]]
             else:
-                data = {}
+                data = []
             return _FakeResp(_json.dumps(data))
 
     app._AREA_MAP_CACHE.update({"ts": 0.0, "data": None})
@@ -220,6 +220,10 @@ def test_org_templates_use_bulk_registry_functions():
         assert fn in app.AREAS_TEMPLATE
     for fn in ("labels()", "label_entities(", "label_name("):
         assert fn in app.LABELS_TEMPLATE
+    # HA の ImmutableSandboxedEnvironment ではインプレース変更が SecurityError
+    for tpl in (app.AREAS_TEMPLATE, app.LABELS_TEMPLATE):
+        assert ".update(" not in tpl and ".append(" not in tpl
+        assert "ns.rows = ns.rows +" in tpl
 
 
 def test_render_history_level_override_and_off_omission():

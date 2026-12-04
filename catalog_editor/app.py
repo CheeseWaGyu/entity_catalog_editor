@@ -209,27 +209,33 @@ async def fetch_names():
 # 所属情報は area / label の側から一括で引く（v0.3.2、MCP 側 v0.7.3 と同一方式）。
 # 旧方式（entity ごとに area_id(e) / labels(e)）は実機で全件 null になったため廃止。
 # area_entities は直接割り当て＋device 経由の継承の両方を含む（HA 公式）。
+# テンプレート内では dict.update 等のインプレース変更を使わないこと。
+# HA の Jinja は ImmutableSandboxedEnvironment で、ミュータブルオブジェクトの
+# 変更は SecurityError になる（v0.3.2 の実機全件失敗の原因）。namespace 変数への
+# 新しいリストの再束縛（ns.rows = ns.rows + [...]）を使う標準パターンにする。
+# 返却は行リスト: area 側 [entity_id, area_id, area_name, floor_id, floor_name]、
+# label 側 [entity_id, label_id, label_name]。
 AREAS_TEMPLATE = (
-    "{% set ns = namespace(m={}) %}"
+    "{% set ns = namespace(rows=[]) %}"
     "{% for aid in areas() %}"
     "{% set an = area_name(aid) %}"
     "{% set fid = floor_id(aid) %}"
     "{% set fn = floor_name(aid) %}"
     "{% for e in area_entities(aid) %}"
-    "{% set _ = ns.m.update({e: [aid, an, fid, fn]}) %}"
+    "{% set ns.rows = ns.rows + [[e, aid, an, fid, fn]] %}"
     "{% endfor %}"
     "{% endfor %}"
-    "{{ ns.m | tojson }}"
+    "{{ ns.rows | tojson }}"
 )
 LABELS_TEMPLATE = (
-    "{% set ns = namespace(m={}) %}"
+    "{% set ns = namespace(rows=[]) %}"
     "{% for lid in labels() %}"
     "{% set ln = label_name(lid) %}"
     "{% for e in label_entities(lid) %}"
-    "{% set _ = ns.m.update({e: ns.m.get(e, []) + [[lid, ln]]}) %}"
+    "{% set ns.rows = ns.rows + [[e, lid, ln]] %}"
     "{% endfor %}"
     "{% endfor %}"
-    "{{ ns.m | tojson }}"
+    "{{ ns.rows | tojson }}"
 )
 
 # 所属情報は滅多に変わらないため、area 側・label 側を独立に 60 秒キャッシュする
@@ -239,7 +245,12 @@ _LABEL_MAP_CACHE = {"ts": 0.0, "data": None}
 
 
 async def _fetch_map(template, kind, cache):
-    """集合側テンプレートを描画して dict で返す。失敗時は {}（キャッシュしない）。"""
+    """集合側テンプレート（行リスト）を描画し、entity_id キーの dict に組み立てて返す。
+
+    area 側の行は [entity_id, area_id, area_name, floor_id, floor_name]、
+    label 側の行は [entity_id, label_id, label_name]（label は entity ごとに集約）。
+    失敗時は {}（キャッシュしない）。
+    """
     if cache["data"] is not None and time.monotonic() - cache["ts"] < ORG_CACHE_TTL_SECONDS:
         return cache["data"]
     try:
@@ -251,11 +262,20 @@ async def _fetch_map(template, kind, cache):
     except Exception as e:  # noqa: BLE001 - 所属情報は表示専用。失敗しても一覧は出す
         log.warning("%s の取得に失敗（未所属として表示します）: %s", kind, e)
         return {}
-    if not isinstance(raw, dict):
-        log.warning("%s の取得結果が dict ではありません: %r", kind, type(raw))
+    if not isinstance(raw, list):
+        log.warning("%s の取得結果が list ではありません: %r", kind, type(raw))
         return {}
-    cache.update({"ts": time.monotonic(), "data": raw})
-    return raw
+    out = {}
+    for row in raw:
+        if not (isinstance(row, (list, tuple)) and len(row) >= 3 and isinstance(row[0], str)):
+            continue
+        if kind == "area":
+            if len(row) >= 5:
+                out[row[0]] = [row[1], row[2], row[3], row[4]]
+        else:
+            out.setdefault(row[0], []).append([row[1], row[2]])
+    cache.update({"ts": time.monotonic(), "data": out})
+    return out
 
 
 async def fetch_org(entity_ids):
