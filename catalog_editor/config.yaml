@@ -1,5 +1,5 @@
 name: "Entity Catalog Editor"
-version: "0.3.4"
+version: "0.3.5"
 slug: "catalog_editor"
 description: "HAのエンティティをチェックリストで選んで entity_catalog.yaml を更新する"
 arch: [aarch64, amd64]
@@ -17,7 +17,13 @@ map:
   # entity_catalog.yaml は MCP アドオン側の設定ディレクトリにあるため、
   # 他アドオンの設定へ書くには all_addon_configs が必要（README 参照）
   - all_addon_configs:rw
+  # 保存時にカタログを /share/entity_catalog.yaml へミラーする
+  # （HA Core は /addon_configs を読めないため、Varco パネル等の
+  # Core 側ツールが説明文を読むための受け渡し。mirror_path 空で無効）
+  - share:rw
 options:
   catalog_path: "/addon_configs/959b8912_muse_automation_mcp/entity_catalog.yaml"
+  mirror_path: "/share/entity_catalog.yaml"
 schema:
   catalog_path: str
+  mirror_path: str

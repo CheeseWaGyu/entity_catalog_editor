@@ -206,7 +206,7 @@ $('#save').onclick = async () => {
       body: JSON.stringify({selected: [...SEL], descriptions, history})});
     if (!r.ok) throw new Error(await r.text());
     const d = await r.json();
-    $('#msg').textContent = d.count + ' 件を保存しました';
+    $('#msg').textContent = d.count + ' 件を保存しました' + (d.mirror_warning ? '（警告: ' + d.mirror_warning + '）' : '');
   } catch (e) { $('#msg').textContent = '保存失敗: ' + e.message; }
   b.disabled = false;
 };

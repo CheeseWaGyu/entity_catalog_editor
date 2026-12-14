@@ -275,6 +275,10 @@ def editor_env(tmp_path, monkeypatch):
     catalog.write_text(INITIAL_CATALOG, encoding="utf-8")
     monkeypatch.setattr(app, "PATH", str(catalog))
     monkeypatch.setattr(app, "ALLOWED_ROOT", str(tmp_path))
+    share_dir = tmp_path / "share"
+    share_dir.mkdir()
+    monkeypatch.setattr(app, "MIRROR_PATH", str(share_dir / "entity_catalog.yaml"))
+    monkeypatch.setattr(app, "MIRROR_ROOT", str(share_dir))
 
     async def fake_fetch_names():
         return {"sensor.living_temp": "Living Temp"}
@@ -354,3 +358,35 @@ def test_write_catalog_disallowed_path_raises(tmp_path, monkeypatch):
     with pytest.raises(app.CatalogPathError):
         app.write_catalog("entities: []\n")
     assert not (tmp_path / "evil").exists()  # ディレクトリすら作らない
+
+
+def test_save_mirrors_catalog_to_share(editor_env, tmp_path):
+    resp = asyncio.run(app.save(_FakeRequest(
+        {"selected": ["sensor.living_temp"],
+         "descriptions": {"sensor.living_temp": "リビングの室温"}})))
+    assert resp.status == 200 and "mirror_warning" not in resp.data
+    mirror = tmp_path / "share" / "entity_catalog.yaml"
+    assert mirror.read_text(encoding="utf-8") == editor_env.read_text(encoding="utf-8")
+
+
+def test_mirror_failure_warns_but_save_succeeds(editor_env, tmp_path, monkeypatch):
+    # ミラー先ディレクトリが無い（share 未マウント等）でも保存は成功し警告が返る
+    monkeypatch.setattr(app, "MIRROR_PATH", str(tmp_path / "share" / "gone" / "entity_catalog.yaml"))
+    resp = asyncio.run(app.save(_FakeRequest({"selected": ["sensor.living_temp"]})))
+    assert resp.status == 200 and resp.data["ok"] is True
+    assert "mirror_warning" in resp.data
+    assert editor_env.exists()
+
+
+def test_mirror_path_validation(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "MIRROR_ROOT", str(tmp_path / "share"))
+    assert app.mirror_path_error("") is None  # 空＝無効
+    assert app.mirror_path_error(str(tmp_path / "share" / "entity_catalog.yaml")) is None
+    assert app.mirror_path_error(str(tmp_path / "share" / "other.yaml")) is not None
+    assert app.mirror_path_error(str(tmp_path / "elsewhere" / "entity_catalog.yaml")) is not None
+
+
+def test_sync_mirror_copies_existing_catalog(editor_env, tmp_path):
+    assert app.sync_mirror() is None
+    mirror = tmp_path / "share" / "entity_catalog.yaml"
+    assert mirror.read_text(encoding="utf-8") == INITIAL_CATALOG

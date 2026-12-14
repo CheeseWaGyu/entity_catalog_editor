@@ -49,6 +49,72 @@ PATH_ERROR = catalog_path_error()
 if PATH_ERROR:
     log.error("catalog_path が許可範囲外のため、カタログの読み書きを無効化します: %s",
               PATH_ERROR)
+
+# ミラー先（v0.3.5）: Home Assistant Core は /addon_configs を読めないため、
+# Varco パネル等の Core 側ツールが entity 説明文を読めるよう、保存のたびに
+# アドオン間ファイル交換フォルダ /share へカタログのコピーを置く。空文字で無効。
+# CATALOG_MIRROR_ROOT はテスト用上書き（本番は /share）。
+MIRROR_PATH = OPTS.get(
+    "mirror_path",
+    os.environ.get("CATALOG_MIRROR_PATH", "/share/entity_catalog.yaml"),
+)
+MIRROR_ROOT = os.environ.get("CATALOG_MIRROR_ROOT", "/share")
+
+
+def mirror_path_error(path=None):
+    """mirror_path が許可範囲外なら理由文字列、問題なければ None（空＝無効も None）。"""
+    raw = MIRROR_PATH if path is None else path
+    if not raw:
+        return None
+    p = Path(raw).resolve()
+    root = Path(MIRROR_ROOT).resolve()
+    if p.name != CATALOG_FILENAME:
+        return f"ミラー先のファイル名は {CATALOG_FILENAME} でなければなりません: {p}"
+    if root not in p.parents and p.parent != root:
+        return f"ミラー先が許可ルート {root} の外にあります: {p}"
+    if p == Path(PATH).resolve():
+        return "ミラー先がカタログ本体と同じパスです"
+    return None
+
+
+def mirror_catalog(content):
+    """カタログ内容をミラー先へ原子的にコピーする。
+
+    成功・無効時は None、失敗時は警告文字列を返す（ミラー失敗で
+    カタログ保存自体は失敗させない。呼び出し側が UI に警告を出す）。
+    """
+    if not MIRROR_PATH:
+        return None
+    err = mirror_path_error()
+    if err:
+        log.error("mirror_path が許可範囲外のためミラーしません: %s", err)
+        return err
+    tmp = MIRROR_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, MIRROR_PATH)
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        log.error("カタログのミラーに失敗しました (%s): %s", MIRROR_PATH, e)
+        return f"ミラー先 {MIRROR_PATH} へ書けませんでした: {e}"
+    return None
+
+
+def sync_mirror():
+    """起動時同期: 既存カタログがあればミラーへ反映する（再保存不要にする）。"""
+    if catalog_path_error() or not os.path.exists(PATH):
+        return None
+    try:
+        with open(PATH, encoding="utf-8") as f:
+            content = f.read()
+    except OSError as e:
+        log.error("起動時ミラー同期でカタログを読めませんでした: %s", e)
+        return str(e)
+    return mirror_catalog(content)
 HA = "http://supervisor/core/api"
 HEADERS = {"Authorization": "Bearer " + os.environ.get("SUPERVISOR_TOKEN", "")}
 WARN_DOMAINS = ["lock", "cover", "alarm_control_panel"]
@@ -185,6 +251,8 @@ def write_catalog(content):
         except OSError:
             pass
         raise
+    # 本体が書けた後にだけミラーする。戻り値はミラー警告（無ければ None）。
+    return mirror_catalog(content)
 
 
 def old_entities(data):
@@ -421,17 +489,28 @@ async def save(request):
     content = render(selected, old_entities(data), names, text, data, descriptions, history_levels)
     yaml.safe_load(content)  # 書く前に壊れていないか検証
     try:
-        write_catalog(content)
+        mirror_warning = write_catalog(content)
     except CatalogPathError as e:
         return web.json_response(
             {"ok": False,
              "error": f"catalog_path が許可範囲外のため保存できません（catalog_path not allowed）: {e}"},
             status=500)
-    return web.json_response({"ok": True, "count": len(selected)})
+    result = {"ok": True, "count": len(selected)}
+    if mirror_warning:
+        result["mirror_warning"] = mirror_warning
+    return web.json_response(result)
 
 
 app = web.Application(client_max_size=MAX_BODY_SIZE)
 app.add_routes([web.get("/", index), web.get("/api/entities", entities), web.post("/api/save", save)])
+
+
+async def _sync_mirror_on_startup(_app):
+    sync_mirror()
+
+
+if hasattr(app, "on_startup"):
+    app.on_startup.append(_sync_mirror_on_startup)
 
 if __name__ == "__main__":
     web.run_app(app, host="0.0.0.0", port=8099)
